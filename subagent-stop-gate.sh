@@ -39,7 +39,34 @@ if [ -n "${CHANGED:-}" ]; then
   done <<< "$CHANGED"
 fi
 
-# --- 2. No out-of-scope writes (example: block writes outside project) ----
+# --- 2. NFR contract coverage (impl phase) -------------------------------
+# Every constraint ID in NFR_CONTRACT.md must appear in NFR_COVERAGE.md.
+# This is what makes model tiering safe: it does not matter whether a cheaper
+# model wrote impl — an unmapped constraint blocks the build regardless.
+# Runs only when both files exist (i.e. after design + impl).
+if [ -f NFR_CONTRACT.md ] && [ -f NFR_COVERAGE.md ]; then
+  MISSING="$(python3 - <<'PY' 2>/dev/null || true
+import re
+def ids(path):
+    out=set()
+    for line in open(path):
+        m=re.match(r'\s*(NFR-\d+)\b', line)
+        if m: out.add(m.group(1))
+    return out
+contract=ids('NFR_CONTRACT.md')
+covered=ids('NFR_COVERAGE.md')
+missing=sorted(contract-covered)
+print(",".join(missing))
+PY
+)"
+  if [ -n "${MISSING:-}" ]; then
+    fail "NFR constraints not covered in NFR_COVERAGE.md: ${MISSING}"
+  fi
+elif [ -f NFR_CONTRACT.md ] && [ ! -f NFR_COVERAGE.md ]; then
+  fail "NFR_CONTRACT.md exists but impl produced no NFR_COVERAGE.md"
+fi
+
+# --- 3. No out-of-scope writes (example: block writes outside project) ----
 # Add your own path-allowlist check here if needed.
 
 # --- 3. (impl/test phases) tests must pass --------------------------------
