@@ -28,7 +28,8 @@ Generate a known-good baseline with `/agents` and diff these against it.
 | scaffold-docs.md        | docs        | haiku  | Formulaic prose from existing artifacts |
 | scaffold-test.md        | test        | sonnet | Test/eval design needs care, not opus |
 | scaffold-ops.md         | ops         | sonnet | IaC/observability/cost — structured |
-| scaffold-setup.md       | setup       | haiku  | Mechanical local/cloud setup |
+| scaffold-setup-local.md | setup-local | haiku  | Local dev env, repo init — cloud-neutral, build time |
+| scaffold-setup-cloud.md | setup-cloud | haiku  | Cloud IaC + remote state — on-demand, additive only |
 | scaffold-wrap.md        | wrap        | haiku  | Future notes + learning doc |
 
 Per-phase model routing is the main cost lever a skill can't pull: opus only
@@ -46,8 +47,19 @@ referenced path. Keep it small: decisions and paths, never full artifacts.
 ## Orchestration
 
 Run one phase per spawn, in dependency order:
-pre-design → design → plan → impl → {docs, test} → ops → setup → wrap
-(docs and test can run in parallel after impl.)
+pre-design → design → plan → setup-local → impl → test → docs → ops → wrap
+   ...then, on demand, later:  setup-cloud (target_cloud = aws | azure | gcp)
+
+Notes on this order:
+- `setup` is placed before `impl` (infra-first): IaC provisions for the
+  components decided in design. This is a convention choice, not a hard
+  dependency — setup can also run after impl.
+- `test` MUST come before `ops`: the ops CI/CD pipeline needs the test suite to
+  exist, and code should be verified against NFRs before operational tooling is
+  built around it.
+- `docs` and `test` share impl as their input and are independent of each other,
+  so they may run in parallel after impl; here test is listed first because it
+  feeds ops downstream and docs does not.
 
 The parent stays lean because it only holds each subagent's summary. No manual
 `/clear` needed — isolation is automatic.
@@ -70,3 +82,67 @@ Sketch only — wire to your real scanner and verify the hook schema first.
 Otherwise the single-context skill is simpler and fine. Decide per phase
 boundary, not wholesale — coupled phases that each need full prior context will
 pay to rebuild it on every spawn and can cost MORE than the skill.
+
+## Built-in guarantees (production drills)
+
+| # | Concern | How it's handled | Where |
+|---|---------|------------------|-------|
+| 1 | Secrets in local dev | `SecretProvider` seam; `LocalSecretsProvider` reads a git-ignored `.env` of dev-only values; per-cloud implementations in cloud setup | design (decision), setup-local (local impl), setup-cloud (cloud impl), gate (enforce) |
+| 2 | Terraform state | Remote backend bootstrapped **before** main IaC (S3+DynamoDB / Storage+lease / versioned GCS). Never local `.tfstate`. On failure: `plan` to reconcile, **never** auto-destroy | setup-cloud |
+| 3 | Constraint loss across model tiers | design emits `NFR_CONTRACT.md` (atomic, ID'd, testable); impl emits `NFR_COVERAGE.md` mapping every ID; **gate blocks the build** on any uncovered ID | design, impl, gate |
+| 4 | Cloud-native features vs portability | Two-tier abstraction: portable common core + **explicitly guarded** capability escape hatches (`supports(...)`) with declared fallbacks; asymmetry documented, never faked | impl |
+| 5 | Failure recovery | Every phase is idempotent — regenerate not append, update in place, reconcile don't wipe. Per-phase commits give a second resume point | all phases |
+
+**Note on resume (5):** `PROJECT_STATE.md` records phases completed and the next
+phase to run, so resume is *possible* — but whether the orchestrator uses it to
+resume vs. restarting at phase 1 depends on the orchestrator. Verify that
+behavior for your runtime. Idempotency is what makes a restart safe-but-wasteful
+rather than destructive.
+
+## Source control & HITL
+
+- `scaffold-setup-local` runs `git init` + writes `.gitignore` **before** any
+  code is generated (excludes `.env`, `PROJECT_STATE.md`, reports; commits
+  `.env.example`).
+- Every phase stages its durable artifacts and **proposes** a commit — no agent
+  runs `git commit` or `git push`.
+- **Human approval checkpoints: design, impl, setup-cloud.** These stop and
+  present the staged diff for review. Other phases batch into those reviews to
+  avoid approval fatigue.
+
+## Governance & compliance
+
+Added in response to a governance/compliance review. The design principle: these
+are **enforced properties woven through the phases**, not bolt-on agents that can
+be skipped.
+
+### Governance — traceability (enforced)
+The chain **NFR → ADR → impl → test → ops** is now required and gate-checked:
+- `scaffold-design` emits `NFR_CONTRACT.md` where every constraint carries its
+  `[ADR-nn]`, plus `DECISION_REGISTRY.md` recording why each choice was made.
+- `scaffold-impl` carries the ADR link into `NFR_COVERAGE.md` and names the test.
+- `scaffold-test` produces `NFR_VERIFICATION.md` proving each named test exists
+  and passed.
+- `scaffold-ops` records `OPS_TRACEABILITY.md` for constraints enforced at the
+  ops layer.
+- **The gate blocks the build on any broken link** — an NFR with no ADR, an ADR
+  missing from the registry, a coverage line that dropped its ADR or names no
+  test, or a named test with no verification. Tested: all breaks exit 2 (block).
+
+### Governance — approval workflow
+Already present as the three HITL checkpoints (design, impl, setup-cloud). The
+approving human is the commit author on the approved commit — that is the
+sign-off record.
+
+### Compliance — analysis agent
+`compliance-analyst.md` maps artifacts to a named standard (GDPR / HIPAA / PCI
+DSS / ISO 27001) and flags gaps as REQUIRED human actions. **It is analysis
+only and explicitly does NOT certify compliance** — its report states that a
+qualified human must make the compliance determination. Automated compliance
+*checks* (IaC scans, dependency audits, RBAC review) belong in the gate/ops as
+enforcement; continuous runtime monitoring is an ops deliverable (AWS Config /
+Azure Policy / GCP SCC), not something a build-time agent can do.
+
+> Boundary that matters: a build-time subagent owns build-time governance.
+> Runtime compliance monitoring is deployed infrastructure the ops phase
+> provisions — not the agent itself.
