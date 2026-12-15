@@ -1,4 +1,5 @@
 # Scaffold subagents — v2 (hold against the skill)
+[![Top language](https://img.shields.io/github/languages/top/karitselmuthu/SubAgents?style=flat-square)](https://github.com/karitselmuthu/SubAgents/languages)
 
 Nine per-phase subagents for the project-scaffold workflow, one per phase of
 `checklist.json`. Each runs in its own context window and returns only a
